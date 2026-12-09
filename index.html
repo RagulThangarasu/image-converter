@@ -128,6 +128,19 @@ function save(blob,name){const a=document.createElement('a');a.href=URL.createOb
 const libs={};
 function loadScript(src){return libs[src]||(libs[src]=new Promise((ok,no)=>{const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=()=>no(new Error('Could not load helper library (offline?)'));document.head.append(s)}))}
 
+/* progressive resampling: steps of <=2x keep edges smooth (no blocky pixels) */
+function drawSmooth(src,sw,sh,c,g){
+  let cur=src,cw=sw,ch=sh;const W=c.width,H=c.height;
+  while(cw!==W||ch!==H){
+    const nw=W>cw?Math.min(W,cw*2):Math.max(W,Math.ceil(cw/2));
+    const nh=H>ch?Math.min(H,ch*2):Math.max(H,Math.ceil(ch/2));
+    if(nw===W&&nh===H){g.imageSmoothingEnabled=true;g.imageSmoothingQuality='high';g.drawImage(cur,0,0,cw,ch,0,0,W,H);return}
+    const t=document.createElement('canvas');t.width=nw;t.height=nh;
+    const tg=t.getContext('2d');tg.imageSmoothingEnabled=true;tg.imageSmoothingQuality='high';
+    tg.drawImage(cur,0,0,cw,ch,0,0,nw,nh);cur=t;cw=nw;ch=nh;
+  }
+  g.drawImage(cur,0,0);
+}
 /* ---------- decoders: return {baseDpi, w, h, vector, draw(canvas)} ---------- */
 async function decode(file){
   const ext=file.name.split('.').pop().toLowerCase();
@@ -137,13 +150,13 @@ async function decode(file){
     const r=await fetch('/eps2png?dpi='+dpi,{method:'POST',body:file}).catch(()=>null);
     if(!r||!r.ok)throw new Error('EPS needs the local server: run  python3 server.py  (requires Ghostscript)');
     const bmp=await createImageBitmap(await r.blob());
-    return{baseDpi:dpi,w:bmp.width,h:bmp.height,vector:true,draw:(c,g)=>g.drawImage(bmp,0,0,c.width,c.height)};
+    return{baseDpi:dpi,w:bmp.width,h:bmp.height,vector:true,draw:(c,g)=>drawSmooth(bmp,bmp.width,bmp.height,c,g)};
   }
   if(ext==='ai'||ext==='pdf'||file.type==='application/pdf')return decodePdf(file);
   if(ext==='svg'||file.type==='image/svg+xml')return decodeSvg(file);
   const bmp=await createImageBitmap(file);
   return{baseDpi:+$('sdpi').value||72,w:bmp.width,h:bmp.height,vector:false,
-    draw:(c,g)=>g.drawImage(bmp,0,0,c.width,c.height)};
+    draw:(c,g)=>drawSmooth(bmp,bmp.width,bmp.height,c,g)};
 }
 async function decodeSvg(file){
   const text=await file.text();
@@ -151,7 +164,16 @@ async function decodeSvg(file){
   const img=new Image();img.src=url;await img.decode().catch(()=>{throw new Error('Invalid SVG')});
   let w=img.naturalWidth,h=img.naturalHeight;
   if(!w||!h){const vb=text.match(/viewBox="[\d.\-]+[ ,]+[\d.\-]+[ ,]+([\d.]+)[ ,]+([\d.]+)"/);w=vb?+vb[1]:300;h=vb?+vb[2]:150}
-  return{baseDpi:96,w,h,vector:true,draw:(c,g)=>g.drawImage(img,0,0,c.width,c.height)};
+  return{baseDpi:96,w,h,vector:true,draw:async(c,g)=>{
+    let t=text.replace(/<svg\b([^>]*)>/i,(m,a)=>{
+      const vb=/viewBox=/i.test(a)?'':` viewBox="0 0 ${w} ${h}"`;
+      a=a.replace(/\s(width|height)\s*=\s*("[^"]*"|'[^']*')/gi,'');
+      return `<svg${a}${vb} width="${c.width}" height="${c.height}">`});
+    const u2=URL.createObjectURL(new Blob([t],{type:'image/svg+xml'}));
+    const i2=new Image();i2.src=u2;
+    try{await i2.decode();g.drawImage(i2,0,0,c.width,c.height)}
+    catch{g.drawImage(img,0,0,c.width,c.height)}
+    URL.revokeObjectURL(u2)}};
 }
 async function decodeTiff(file){
   await loadScript('https://cdn.jsdelivr.net/npm/utif@3.1.0/UTIF.js');
@@ -163,7 +185,7 @@ async function decodeTiff(file){
   let dpi=+$('sdpi').value||72;
   if(t(282)>0)dpi=t(296)===3?t(282)*2.54:t(282); // resolution unit: 3 = cm
   const bmp=await createImageBitmap(new ImageData(rgba,p.width,p.height));
-  return{baseDpi:Math.round(dpi),w:p.width,h:p.height,vector:false,draw:(c,g)=>g.drawImage(bmp,0,0,c.width,c.height)};
+  return{baseDpi:Math.round(dpi),w:p.width,h:p.height,vector:false,draw:(c,g)=>drawSmooth(bmp,bmp.width,bmp.height,c,g)};
 }
 let pdfReady;
 async function decodePdf(file){
