@@ -204,17 +204,19 @@ async function convertAll(){
     it.status='busy';it.info='Converting…';render();
     try{
       const o=await convertOne(it.file);
-      it.out=o;it.status='done';it.info=`${o.w}×${o.h}px @ ${o.dpi} DPI · ${fmtSize(o.blob.size)}`;
+      it.out=o;it.status='done';it.info=`${o.w}×${o.h}px @ ${o.dpi} DPI${o.capped?' (capped to browser limit)':''} · ${fmtSize(o.blob.size)}`;
     }catch(e){it.status='err';it.info=e.message||String(e);delete it.out}
     render();await new Promise(r=>setTimeout(r));
   }
   $('go').disabled=false;
 }
 async function convertOne(file){
-  const fmt=$('fmt').value,dpi=Math.max(1,Math.min(2400,+$('dpi').value||300));
+  const fmt=$('fmt').value,reqDpi=Math.max(1,Math.min(2400,+$('dpi').value||300));
   const src=await decode(file);
-  const s=dpi/src.baseDpi,w=Math.max(1,Math.round(src.w*s)),h=Math.max(1,Math.round(src.h*s));
-  if(w>MAXPX||h>MAXPX||w*h>MAXAREA)throw new Error(`Output ${w}×${h}px is too large for the browser — lower the DPI`);
+  let dpi=reqDpi,s=dpi/src.baseDpi;
+  const lim=Math.min(MAXPX/src.w,MAXPX/src.h,Math.sqrt(MAXAREA/(src.w*src.h)))*0.99;
+  if(s>lim){s=lim;dpi=Math.max(1,Math.floor(s*src.baseDpi))} // too big for the browser: cap instead of failing
+  const w=Math.max(1,Math.round(src.w*s)),h=Math.max(1,Math.round(src.h*s));
   const alphaOK=['png','webp','tiff'].includes(fmt)&&$('tr').value==='1';
   const c=document.createElement('canvas');c.width=w;c.height=h;
   const g=c.getContext('2d',{willReadFrequently:fmt==='tiff'||fmt==='bmp'});
@@ -230,7 +232,7 @@ async function convertOne(file){
   else bytes=pdf(await blobBytes(c,'image/jpeg',q),w,h,dpi);
   const mime={png:'image/png',jpeg:'image/jpeg',webp:'image/webp',tiff:'image/tiff',bmp:'image/bmp',pdf:'application/pdf'}[fmt];
   const base=file.name.replace(/\.[^.]+$/,'');
-  return{blob:new Blob([bytes],{type:mime}),name:`${base}_${dpi}dpi.${ext}`,w,h,dpi};
+  return{blob:new Blob([bytes],{type:mime}),name:`${base}_${dpi}dpi.${ext}`,w,h,dpi,capped:dpi<reqDpi};
 }
 async function blobBytes(c,type,q){
   const b=await new Promise(r=>c.toBlob(r,type,q));
