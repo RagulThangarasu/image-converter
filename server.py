@@ -1,6 +1,14 @@
 import http.server, subprocess, tempfile, os, shutil
 
 class H(http.server.SimpleHTTPRequestHandler):
+    def end_headers(self):
+        self.send_header('Access-Control-Allow-Origin', '*')
+        super().end_headers()
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header('Access-Control-Allow-Methods', 'POST, GET, OPTIONS')
+        self.send_header('Access-Control-Allow-Headers', '*')
+        self.end_headers()
     def do_POST(self):
         path, _, qs = self.path.partition('?')
         if path not in ('/eps2pdf', '/eps2png'):

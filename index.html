@@ -177,8 +177,9 @@ async function decode(file){
   if(ext==='tif'||ext==='tiff')return decodeTiff(file);
   if(ext==='eps'||ext==='ps'){
     const dpi=Math.max(1,Math.min(2400,+$('dpi').value||600));
-    const r=await fetch('/eps2png?dpi='+dpi,{method:'POST',body:file}).catch(()=>null);
-    if(!r||!r.ok)throw new Error('EPS needs the local server: run  python3 server.py  (requires Ghostscript)');
+    const base=location.protocol.startsWith('http')&&location.port==='8000'?'':'http://localhost:8000';
+    const r=await fetch(base+'/eps2png?dpi='+dpi,{method:'POST',body:file}).catch(()=>null);
+    if(!r||!r.ok)throw new Error('EPS needs the local server. In Terminal run:  cd ~/Desktop/converert && python3 server.py   (requires Ghostscript), then open http://localhost:8000');
     const bmp=await createImageBitmap(await r.blob());
     return{baseDpi:dpi,w:bmp.width,h:bmp.height,vector:true,draw:(c,g)=>drawSmooth(bmp,bmp.width,bmp.height,c,g)};
   }
