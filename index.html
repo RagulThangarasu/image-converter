@@ -66,7 +66,9 @@ small.n{color:var(--mut);display:block;margin-top:18px;font-size:12.5px;line-hei
       <option value="png">PNG</option><option value="jpeg">JPG</option><option value="webp">WebP</option>
       <option value="tiff">TIFF</option><option value="bmp">BMP</option><option value="pdf">PDF</option>
     </select></div>
-  <div><label>Output DPI (density)</label>
+  <div><label>Output size</label>
+    <select id="size"><option value="4k" selected>4K — 3840 px long edge</option><option value="8k">8K — 7680 px long edge</option><option value="dpi">By DPI (below)</option></select></div>
+  <div><label>Output DPI (density tag; sets size when "By DPI")</label>
     <input id="dpi" type="number" min="1" max="2400" value="600">
     <div class="dpis" id="presets"></div></div>
   <div><label>Source DPI (for bitmaps; vectors are exact)</label>
@@ -128,8 +130,36 @@ function save(blob,name){const a=document.createElement('a');a.href=URL.createOb
 const libs={};
 function loadScript(src){return libs[src]||(libs[src]=new Promise((ok,no)=>{const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=()=>no(new Error('Could not load helper library (offline?)'));document.head.append(s)}))}
 
+/* Lanczos-3 upscaler: much smoother/sharper than the browser's bilinear filter */
+function lanczosUp(src,sw,sh,c,g){
+  const W=c.width,H=c.height;
+  const t=document.createElement('canvas');t.width=sw;t.height=sh;
+  const tg=t.getContext('2d',{willReadFrequently:true});tg.drawImage(src,0,0,sw,sh);
+  const sd=tg.getImageData(0,0,sw,sh).data;
+  const K=x=>{x=Math.abs(x);return x<1e-8?1:x>=3?0:3*Math.sin(Math.PI*x)*Math.sin(Math.PI*x/3)/(Math.PI*Math.PI*x*x)};
+  const wts=(n,m)=>{const r=m/n,out=[];for(let i=0;i<m;i++){const ctr=(i+.5)/r-.5,a=Math.floor(ctr)-2,w=[];let sum=0;
+    for(let k=0;k<6;k++){const v=K(ctr-(a+k));w.push(v);sum+=v}
+    out.push({a,w:w.map(v=>v/sum)})}return out};
+  const cl=n=>n<0?0:n>sw-1?sw-1:n,cy=n=>n<0?0:n>sh-1?sh-1:n;
+  const wx=wts(sw,W),wy=wts(sh,H);
+  const tmp=new Float32Array(W*sh*4); // horizontal pass (premultiplied alpha)
+  for(let y=0;y<sh;y++)for(let x=0;x<W;x++){
+    const {a,w}=wx[x];let r=0,gg=0,b=0,al=0;
+    for(let k=0;k<6;k++){const i=(y*sw+cl(a+k))*4,A=sd[i+3]/255,v=w[k];r+=sd[i]*A*v;gg+=sd[i+1]*A*v;b+=sd[i+2]*A*v;al+=A*v}
+    const o=(y*W+x)*4;tmp[o]=r;tmp[o+1]=gg;tmp[o+2]=b;tmp[o+3]=al}
+  const out=g.createImageData(W,H),od=out.data;
+  for(let y=0;y<H;y++){const {a,w}=wy[y];
+    for(let x=0;x<W;x++){let r=0,gg=0,b=0,al=0;
+      for(let k=0;k<6;k++){const o=(cy(a+k)*W+x)*4,v=w[k];r+=tmp[o]*v;gg+=tmp[o+1]*v;b+=tmp[o+2]*v;al+=tmp[o+3]*v}
+      al=al<0?0:al>1?1:al;const o=(y*W+x)*4;
+      if(al>0.001){od[o]=r/al;od[o+1]=gg/al;od[o+2]=b/al}od[o+3]=al*255}}
+  // composite over whatever is already on the canvas (background fill)
+  const t2=document.createElement('canvas');t2.width=W;t2.height=H;t2.getContext('2d').putImageData(out,0,0);
+  g.drawImage(t2,0,0);
+}
 /* progressive resampling: steps of <=2x keep edges smooth (no blocky pixels) */
 function drawSmooth(src,sw,sh,c,g){
+  if(c.width>=sw&&c.height>=sh&&(c.width>sw||c.height>sh)&&c.width*c.height<=64e6&&sw*sh>1){try{return lanczosUp(src,sw,sh,c,g)}catch(e){}}
   let cur=src,cw=sw,ch=sh;const W=c.width,H=c.height;
   while(cw!==W||ch!==H){
     const nw=W>cw?Math.min(W,cw*2):Math.max(W,Math.ceil(cw/2));
@@ -213,9 +243,11 @@ async function convertAll(){
 async function convertOne(file){
   const fmt=$('fmt').value,reqDpi=Math.max(1,Math.min(2400,+$('dpi').value||300));
   const src=await decode(file);
-  let dpi=reqDpi,s=dpi/src.baseDpi;
+  const sz=$('size').value;
+  let dpi=reqDpi,s=sz==='dpi'?dpi/src.baseDpi:(sz==='8k'?7680:3840)/Math.max(src.w,src.h);
+  if(sz!=='dpi')dpi=reqDpi;
   const lim=Math.min(MAXPX/src.w,MAXPX/src.h,Math.sqrt(MAXAREA/(src.w*src.h)))*0.99;
-  if(s>lim){s=lim;dpi=Math.max(1,Math.floor(s*src.baseDpi))} // too big for the browser: cap instead of failing
+  if(s>lim){s=lim;if(sz==='dpi')dpi=Math.max(1,Math.floor(s*src.baseDpi))} // too big for the browser: cap instead of failing
   const w=Math.max(1,Math.round(src.w*s)),h=Math.max(1,Math.round(src.h*s));
   const alphaOK=['png','webp','tiff'].includes(fmt)&&$('tr').value==='1';
   const c=document.createElement('canvas');c.width=w;c.height=h;
@@ -232,7 +264,7 @@ async function convertOne(file){
   else bytes=pdf(await blobBytes(c,'image/jpeg',q),w,h,dpi);
   const mime={png:'image/png',jpeg:'image/jpeg',webp:'image/webp',tiff:'image/tiff',bmp:'image/bmp',pdf:'application/pdf'}[fmt];
   const base=file.name.replace(/\.[^.]+$/,'');
-  return{blob:new Blob([bytes],{type:mime}),name:`${base}_${dpi}dpi.${ext}`,w,h,dpi,capped:dpi<reqDpi};
+  return{blob:new Blob([bytes],{type:mime}),name:`${base}_${dpi}dpi.${ext}`,w,h,dpi,capped:s>=lim};
 }
 async function blobBytes(c,type,q){
   const b=await new Promise(r=>c.toBlob(r,type,q));
